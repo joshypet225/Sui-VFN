@@ -1,0 +1,222 @@
+#cloud-config
+package_update: true
+package_upgrade: true
+
+packages:
+  - curl
+  - wget
+  - apt-transport-https
+  - ca-certificates
+  - gnupg
+  - lsb-release
+  - docker.io
+  - docker-compose
+  - jq
+
+users:
+  - name: adminuser
+    groups: sudo, docker
+    shell: /bin/bash
+    sudo: ['ALL=(ALL) NOPASSWD:ALL']
+
+write_files:
+  # Prometheus config
+  - path: /opt/sui/prometheus.yml
+    content: |
+      global:
+        scrape_interval: 15s
+
+      scrape_configs:
+        - job_name: 'sui-node'
+          static_configs:
+            - targets: ['sui-node:9184']
+
+        - job_name: 'prometheus'
+          static_configs:
+            - targets: ['localhost:9090']
+
+  # Grafana datasource provisioning
+  - path: /opt/sui/grafana/provisioning/datasources/prometheus.yaml
+    content: |
+      apiVersion: 1
+      datasources:
+        - name: Prometheus
+          type: prometheus
+          access: proxy
+          url: http://prometheus:9090
+          isDefault: true
+
+  # Grafana dashboard provider
+  - path: /opt/sui/grafana/provisioning/dashboards/provider.yaml
+    content: |
+      apiVersion: 1
+      providers:
+        - name: 'sui-dashboards'
+          orgId: 1
+          folder: 'Sui'
+          type: file
+          options:
+            path: /var/lib/grafana/dashboards
+
+  # Example starter dashboard (minimal CPU, memory, RPC metrics)
+  - path: /opt/sui/grafana/provisioning/dashboards/sui-overview.json
+    content: |
+      {
+        "id": null,
+        "uid": "sui-overview",
+        "title": "Sui Node Overview",
+        "timezone": "browser",
+        "schemaVersion": 27,
+        "version": 1,
+        "panels": [
+          {
+            "type": "graph",
+            "title": "CPU Usage",
+            "targets": [
+              {
+                "expr": "rate(process_cpu_seconds_total[1m])",
+                "legendFormat": "CPU"
+              }
+            ],
+            "gridPos": {"x":0,"y":0,"w":12,"h":6}
+          },
+          {
+            "type": "graph",
+            "title": "Memory Usage",
+            "targets": [
+              {
+                "expr": "process_resident_memory_bytes",
+                "legendFormat": "Memory"
+              }
+            ],
+            "gridPos": {"x":12,"y":0,"w":12,"h":6}
+          },
+          {
+            "type": "graph",
+            "title": "RPC Requests",
+            "targets": [
+              {
+                "expr": "rpc_requests_total",
+                "legendFormat": "RPC Requests"
+              }
+            ],
+            "gridPos": {"x":0,"y":6,"w":24,"h":6}
+          }
+        ]
+      }
+
+  # Docker Compose override config (each service in its own container)
+  - path: /opt/sui/docker-compose.override.yml
+    permissions: '0644'
+    content: |
+      version: "3.9"
+      services:
+        # FIX: Disable the base 'fullnode' service (from the downloaded file)
+        # to prevent it from binding port 9000 and conflicting with 'sui-node'.
+        fullnode:
+          command: /bin/true
+          restart: "no"
+
+        # Prometheus service
+        prometheus:
+          image: prom/prometheus:latest
+          container_name: prometheus
+          ports:
+            - "9090:9090"
+          volumes:
+            - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+          restart: unless-stopped
+          networks:
+            - sui-network
+
+        # Grafana service
+        grafana:
+          image: grafana/grafana:latest
+          container_name: grafana
+          ports:
+            - "3000:3000"
+          volumes:
+            - ./grafana/provisioning:/etc/grafana/provisioning
+            - ./grafana/provisioning/dashboards:/var/lib/grafana/dashboards
+          restart: unless-stopped
+          networks:
+            - sui-network
+
+        # Sui Node service (This is the one that will now successfully bind 9000)
+        sui-node:
+          image: mysten/sui-node:devnet
+          container_name: sui-node
+          ports:
+            - "9184:9184"
+            - "9000:9000"
+          volumes:
+            - ./fullnode-template.yaml:/etc/sui/fullnode-template.yaml:ro
+            - ./genesis.blob:/etc/sui/genesis.blob:ro
+          restart: unless-stopped
+          networks:
+            - sui-network
+
+      networks:
+        sui-network:
+          driver: bridge
+          
+runcmd:
+  # 1. Enable and start Docker service
+  - systemctl enable docker
+  - systemctl start docker
+
+  # 2. Add a wait loop for Docker Daemon to ensure it's fully ready
+  - |
+    timeout 60 bash -c 'until docker info >/dev/null 2>&1; do echo "Waiting for docker daemon..."; sleep 3; done'
+  
+  # 3. Create necessary directories and set permissions
+  - mkdir -p /opt/sui
+  - mkdir -p /opt/sui/suidb
+  - mkdir -p /opt/sui/grafana/provisioning/dashboards
+  - chown -R adminuser:adminuser /opt/sui
+  
+  # 4. DOWNLOAD, CONFIGURE, and START services with a robust retry mechanism
+  - |
+    sh -c '
+    
+    # Change to the working directory. This is CRITICAL.
+    cd /opt/sui
+    
+    # Download Sui node and configuration files
+    wget -q -O docker-compose.yaml https://raw.githubusercontent.com/MystenLabs/sui/main/docker/fullnode/docker-compose.yaml
+    wget -q -O fullnode-template.yaml https://raw.githubusercontent.com/MystenLabs/sui/main/crates/sui-config/data/fullnode-template.yaml
+    wget -q -O genesis.blob https://raw.githubusercontent.com/MystenLabs/sui-genesis/raw/main/devnet/genesis.blob
+    
+    # Note: The fix for the port conflict is now in docker-compose.override.yml.
+    
+    # Modify config files to listen on all interfaces (necessary for Prometheus)
+    sed -i "s/127.0.0.1:9184/0.0.0.0:9184/g" fullnode-template.yaml || true
+    sed -i "s/127.0.0.1:9000/0.0.0.0:9000/g" fullnode-template.yaml || true
+
+    # *** START: Robust Docker-Compose Execution with Retry Loop ***
+    for i in 1 2 3; do
+      echo "Attempt $i: Pulling and starting Docker containers..."
+      
+      # Try pulling images
+      docker-compose pull && \
+      
+      # If pull succeeds, try starting containers
+      docker-compose up -d && \
+      
+      # If start succeeds, break the loop
+      break
+      
+      # If it was the last attempt, echo failure and exit
+      if [ $i -eq 3 ]; then
+        echo "FATAL: Docker-Compose failed after 3 attempts."
+        exit 1
+      fi
+      
+      echo "Docker-Compose failed. Waiting 10 seconds before retrying..."
+      sleep 10
+    done
+    # *** END: Robust Docker-Compose Execution ***
+    
+    # Save the final status
+    docker ps --format "{{.Names}}\t{{.Status}}" > docker-status.txt
+    '
