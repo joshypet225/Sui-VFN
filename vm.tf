@@ -1,5 +1,16 @@
+locals {
+  POSTGRES_PASSWORD = var.postgres_password
+  GRAFANA_PASSWORD  = var.grafana_password
+  GRAFANA_ADMIN     = var.grafana_admin
+}
+
 data "template_file" "cloudinit" {
   template = file("cloud-init.yaml")
+  vars = {
+    POSTGRES_PASSWORD = local.POSTGRES_PASSWORD
+    GRAFANA_PASSWORD  = local.GRAFANA_PASSWORD
+    GRAFANA_ADMIN     = local.GRAFANA_ADMIN 
+  }
 }
 
 data "template_cloudinit_config" "config" {
@@ -13,7 +24,7 @@ data "template_cloudinit_config" "config" {
 }
 
 resource "azurerm_storage_account" "sui" {
-  name                     = lower("${var.prefix}sa")
+  name                     = lower("${var.prefix}storage")
   location                 = var.location
   resource_group_name      = azurerm_resource_group.sui.name
   account_tier             = "Standard"
@@ -36,7 +47,8 @@ resource "azurerm_linux_virtual_machine" "sui" {
 
   os_disk {
     caching              = "ReadWrite"
-    storage_account_type = "Standard_LRS"
+    storage_account_type = "Premium_LRS"
+    disk_size_gb         = 100
   }
 
   source_image_reference {
@@ -46,7 +58,6 @@ resource "azurerm_linux_virtual_machine" "sui" {
     version   = "latest"
   }
   custom_data = data.template_cloudinit_config.config.rendered
-  #custom_data = base64encode(file("cloud-init.yaml"))
   boot_diagnostics {
     storage_account_uri = azurerm_storage_account.sui.primary_blob_endpoint
   }
@@ -56,8 +67,15 @@ resource "azurerm_managed_disk" "sui" {
   name                 = "${var.prefix}-disk"
   location             = var.location
   resource_group_name  = azurerm_resource_group.sui.name
-  storage_account_type = "Standard_LRS"
+  storage_account_type = "Premium_LRS"
   create_option        = "Empty"
-  disk_size_gb         = "1"
+  disk_size_gb         = "500"
+}
+
+resource "azurerm_virtual_machine_data_disk_attachment" "example" {
+  managed_disk_id    = azurerm_managed_disk.sui.id
+  virtual_machine_id = azurerm_linux_virtual_machine.sui.id
+  lun                = "10"
+  caching            = "ReadWrite"
 }
 

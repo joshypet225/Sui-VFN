@@ -85,9 +85,9 @@ variable "security_rules" {
       priority                   = 130
       direction                  = "Outbound"
       access                     = "Allow"
-      protocol                   = "Tcp"
+      protocol                   = "*"
       source_port_range          = "*"
-      destination_port_ranges    = ["8081", "8443"]
+      destination_port_ranges    = ["443", "8081", "8443", "8084"]
       source_address_prefix      = "*"
       destination_address_prefix = "*"
     },
@@ -103,4 +103,22 @@ variable "security_rules" {
       destination_address_prefix = "*"
     }
   ]
+}
+
+variable "postgres_password" {
+  type        = string
+  description = "PostgreSQL Password"
+  sensitive   = true
+}
+
+variable "grafana_password" {
+  type        = string
+  description = "Grafana Password"
+  sensitive   = true
+}
+
+variable "grafana_admin" {
+  type        = string
+  description = "Grafana ADMIN"
+  sensitive   = false
 }
