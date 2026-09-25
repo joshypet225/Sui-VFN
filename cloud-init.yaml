@@ -15,6 +15,7 @@ fs_setup:
 mounts:
   - - /dev/disk/azure/scsi1/lun0-part1
     - /opt/sui
+
 package_update: true
 package_upgrade: true
 packages:
@@ -39,11 +40,13 @@ packages:
   - docker.io
   - docker-compose
   - jq
+
 users:
   - name: adminuser
     groups: sudo, docker
     shell: /bin/bash
     sudo: ALL=(ALL) NOPASSWD:ALL
+
 write_files:
   - path: /opt/sui/prometheus.yml
     content: |
@@ -200,6 +203,7 @@ runcmd:
   - systemctl enable docker
   - systemctl start docker
   - |
+
     echo "Waiting for /opt/sui mount to be ready..."
     timeout 120 bash -c 'until mountpoint -q /opt/sui; do sleep 5; done'
   - |

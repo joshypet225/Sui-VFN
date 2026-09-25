@@ -38,7 +38,7 @@ resource "azurerm_monitor_action_group" "sui" {
 
   email_receiver {
     name          = "sendtoadmin"
-    email_address = "joshypet225@gmail.com"
+    email_address = ${var.email}
   }
 }
 

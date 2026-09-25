@@ -122,3 +122,9 @@ variable "grafana_admin" {
   description = "Grafana ADMIN"
   sensitive   = false
 }
+
+variable "email" {
+   type = string
+   description = "Email"
+   sensitive = false
+}
